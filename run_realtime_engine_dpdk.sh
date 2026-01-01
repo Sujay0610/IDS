@@ -48,7 +48,6 @@ ML_MODE="single"
 ML_MODE_OVERRIDE=""
 ML_MODE_STATE_FILE="$SCRIPT_DIR/logs/ml_mode_state.json"
 ML_GROUND_TRUTH=""
-TCPREPLAY_DAEMON_PID=""
 
 check_root() {
     if [ "$EUID" -ne 0 ]; then
@@ -775,54 +774,6 @@ start_metrics_dashboard() {
     fi
 }
 
-start_tcpreplay_daemon() {
-    local daemon_script="$SCRIPT_DIR/dpdk_suricata_ml_pipeline/scripts/tcpreplay_monitor.py"
-    if [ ! -f "$daemon_script" ]; then
-        echo -e ""
-        return 0
-    fi
-
-    if pgrep -f "tcpreplay_monitor.py" >/dev/null 2>&1; then
-        echo -e ""
-        return 0
-    fi
-
-    mkdir -p "$SCRIPT_DIR/logs"
-    local log_path="$SCRIPT_DIR/logs/tcpreplay.log"
-    > "$log_path"
-
-    local eve_log_dir="${SURICATA_LOG_DIR:-/var/log/suricata}"
-    local eve_json_path="${eve_log_dir%/}/eve.json"
-    if [ ! -f "$eve_json_path" ]; then
-        echo -e "${YELLOW}⚠️  eve.json not found yet at $eve_json_path (will watch once Suricata starts)${NC}"
-    fi
-
-    "$VENV_PATH/bin/python3" -u "$daemon_script" \
-        --sim-script "$SCRIPT_DIR/dpdk_suricata_ml_pipeline/scripts/pcap_pipeline_outputs.py" \
-        --mode-state "$ML_MODE_STATE_FILE" \
-        --default-mbps 10.0 \
-        --startup-delay 1.0 \
-        --speed-factor 1.0 \
-        --live-only \
-        --eve-json-path "$eve_json_path" \
-        --eve-poll-interval 0.5 \
-        >> "$log_path" 2>&1 &
-    TCPREPLAY_DAEMON_PID=$!
-    disown "$TCPREPLAY_DAEMON_PID" 2>/dev/null || true
-    echo -e "${GREEN}✓ tcpreplay daemon started (PID: $TCPREPLAY_DAEMON_PID)${NC}"
-    echo -e "  Log: $log_path"
-}
-
-stop_tcpreplay_daemon() {
-    if [ -n "$TCPREPLAY_DAEMON_PID" ] && kill -0 "$TCPREPLAY_DAEMON_PID" >/dev/null 2>&1; then
-        kill "$TCPREPLAY_DAEMON_PID" >/dev/null 2>&1 || true
-        wait "$TCPREPLAY_DAEMON_PID" >/dev/null 2>&1 || true
-        TCPREPLAY_DAEMON_PID=""
-    fi
-    if pkill -f "tcpreplay_monitor.py" >/dev/null 2>&1; then
-        echo -e "${GREEN}✓ tcpreplay daemon stopped${NC}"
-    fi
-}
 
 stop_tcpreplay_processes() {
     local pids
@@ -932,7 +883,6 @@ stop_all() {
     pkill -f "metrics_dashboard.py" 2>/dev/null && \
         echo -e "${GREEN}✓ Metrics Dashboard stopped${NC}" || true
 
-    stop_tcpreplay_daemon
     stop_tcpreplay_processes
     
     # Ask about Kafka
@@ -1088,7 +1038,6 @@ main() {
 
             start_suricata_ml_consumer || true
             start_metrics_dashboard || true
-            start_tcpreplay_daemon || true
             
             show_summary
             ;;

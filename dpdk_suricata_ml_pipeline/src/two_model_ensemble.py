@@ -241,13 +241,13 @@ class TwoModelEnsemble:
         
         return w1, w2
     
-    def predict(self, X_input, method='meta_learner'):
+    def predict(self, X_input, method='confidence_adaptive'):
         """
         Make predictions using the two-model ensemble.
         
         Args:
             X_input: Input features (n_samples, n_features)
-            method: 'meta_learner' or 'average' or 'confidence_adaptive'
+            method: 'confidence_adaptive' (closed-form CaW using max probabilities)
             
         Returns:
             predictions: Predicted class labels (list)
@@ -274,23 +274,10 @@ class TwoModelEnsemble:
         agreement = (pred1 == pred2)
         self.metrics['agreement_rate'].extend(agreement)
         
-        # Choose weighting method
-        if method == 'meta_learner':
-            if not self.is_trained:
-                logger.warning("Meta-learner not trained. Falling back to average.")
-                method = 'average'
-            else:
-                w1, w2 = self._predict_weights_with_meta_learner(aligned1, aligned2)
-        
-        elif method == 'confidence_adaptive':
-            # Simple confidence-based weighting
-            total_conf = conf1 + conf2 + 1e-10
-            w1 = conf1 / total_conf
-            w2 = conf2 / total_conf
-        
-        else:  # average
-            w1 = np.full(len(X_input), 0.5)
-            w2 = np.full(len(X_input), 0.5)
+        # Confidence-adaptive weighting (closed-form CaW)
+        total_conf = conf1 + conf2 + 1e-10
+        w1 = conf1 / total_conf
+        w2 = conf2 / total_conf
         
         # Store weights
         self.metrics['weights_model1'].extend(w1)

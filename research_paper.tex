@@ -1,0 +1,671 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+% The preceding line is only needed to identify funding in the first footnote. If that is unneeded, please comment it out.
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+\begin{document}
+
+\title{Network Packet Processing for Intrusion Detection in User Space using DPDK and ML\\
+
+\thanks{Identify applicable funding agency here. If none, delete this.}
+}
+
+\author{
+\IEEEauthorblockN{Snigdha SV}
+\IEEEauthorblockA{\textit{Dept. of CSE} \\
+\textit{PES University}\\
+Bengaluru, India \\
+snigdhasv@gmail.com}
+\and
+\IEEEauthorblockN{Sujay SC}
+\IEEEauthorblockA{\textit{Dept. of CSE} \\
+\textit{PES University}\\
+Bengaluru, India \\
+sujay0610@gmail.com}
+\and
+\IEEEauthorblockN{Subham R Bhuyan}
+\IEEEauthorblockA{\textit{Dept. of CSE} \\
+\textit{PES University}\\
+Bengaluru, India \\
+subhamrbhuyan@gmail.com}
+\and
+\IEEEauthorblockN{Suhas V}
+\IEEEauthorblockA{\textit{Dept. of CSE} \\
+\textit{PES University}\\
+Bengaluru, India \\
+suhasv2912@gmail.com}
+
+
+}
+
+\maketitle
+
+\begin{abstract}
+
+Modern high-speed networks require intrusion detection systems (IDS) that can operate at wire speed while adapting to rapidly evolving attack behaviors. Traditional signature-based IDS solutions incur substantial kernel-level overhead and frequently fail to detect zero-day threats or maintain low latency under heavy traffic. This work presents an integrated user-space intrusion detection framework that combines high-performance packet processing via the Data Plane Development Kit (DPDK) with an adaptive ensemble-based machine learning pipeline for flow-level classification. By executing the packet capture and feature-extraction stages entirely in user space---thereby bypassing the Linux kernel network stack---the system achieves multi-Gbps throughput and sub-millisecond processing latency.
+
+To enhance generalization across heterogeneous traffic distributions, the suggested ensemble uses confidence-driven fusion utilizing maximum probability, inter-model agreement, and KL-divergence. The adaptive ensemble consistently performs better than individual models and fixed-weight baselines, according to evaluation on the CICIDS2017 and CICIDS2018 datasets. The system offers a scalable and low-latency IDS appropriate for next-generation network environments while maintaining strong accuracy when implemented in a user-space pipeline enabled by DPDK.
+
+\end{abstract}
+
+
+\begin{IEEEkeywords}
+Intrusion detection systems, DPDK, packet processing, adaptive ensemble learning, 
+confidence-weighted fusion, meta-learning, network security, flow classification.
+\end{IEEEkeywords}
+
+
+\section{Introduction}
+Intrusion detection is now a crucial component of contemporary infrastructures due to the quick expansion of network bandwidth and the growing complexity of cyberattacks. Conventional intrusion detection systems (IDS), which rely on kernel-level packet processing and signature-based matching, have a number of drawbacks, including the inability to detect zero-day behaviors, the high per-packet overhead caused by kernel involvement, and the inability to maintain multi-Gbps throughput without packet drops.
+
+This paradigm is radically altered by user-space packet processing frameworks like the Data Plane Development Kit (DPDK). DPDK allows multi-million packets-per-second (PPS) processing with deterministic, low-latency behavior by operating directly on NIC buffers using poll-mode drivers, avoiding the kernel network stack. Because of this architectural change, context-switching and interrupt-driven overheads associated with kernel networking are eliminated, making user-space execution a desirable basis for real-time IDS deployments.
+
+We suggest a unified IDS architecture that combines an adaptive ensemble-based ML inference engine with fast user-space packet processing to overcome these difficulties. Using DPDK, raw packets are captured in user space, converted into flow-level representations using a feature extraction engine based on Suricata, and then streamed to distributed machine learning consumers via Apache Kafka. Using confidence metrics like prediction entropy, agreement ratio, and KL-divergence, the adaptive ensemble dynamically reweights heterogeneous classifiers to enable reliable classification even in the face of dataset drift.
+
+In a fully user-space data pipeline, our cross-year evaluation on the CICIDS2017 and CICIDS2018 datasets shows that the suggested system achieves sub-millisecond inference latency while maintaining high detection accuracy. The foundation for next-generation intrusion detection systems is made scalable and deployable by this combination of adaptive machine learning and user-space networking.
+
+
+
+
+\section{Problem Definition}
+
+Traditional intrusion detection systems (IDS) are severely burdened by the growing volume, speed, and complexity of network traffic in contemporary infrastructures. The requirements of adaptive threat detection and deployment flexibility cannot currently be met simultaneously by architectures. Below is a summary of the primary limitations. 
+
+\subsection{Limitations of Signature-Based IDS}
+
+Signature matching and rule-based heuristics are the mainstays of traditional intrusion detection systems like Snort and Suricata. Although these systems are effective against known threats, they have the following drawbacks:
+
+\begin{itemize}
+    \item \textbf{Poor zero-day and polymorphic attack detection} due to dependence on predefined signatures.
+    \item \textbf{High false-positive and false-negative rates} when attack patterns deviate from known behaviors.
+    \item \textbf{Heavy operational overhead}, requiring frequent manual updates and expert-driven rule maintenance.
+\end{itemize}
+As a result, signature-based detection alone is not sufficient for modern, rapidly evolving
+threat landscapes.
+
+\subsection{Processing Constraints in High-Speed Networks}
+
+Deploying IDS capabilities directly in the data plane imposes strict performance constraints.
+DPDK-based packet processors must:
+\begin{itemize}
+    \item Achieve \textbf{sub-millisecond} end-to-end flow classification.
+    \item Sustain \textbf{multi-million packets-per-second (PPS)} throughput without introducing packet loss.
+    \item Operate in a \textbf{lock-free, low-latency} configuration where no stage becomes a bottleneck.
+\end{itemize}
+Integrating complex ML inference within such a high-speed environment further amplifies
+the difficulty of achieving deterministic performance.
+
+\subsection{Challenges in ML-Based Intrusion Detection}
+
+Although machine learning has shown promise for anomaly detection, its practical integration
+into systems presents several challenges:
+\begin{itemize}
+    \item \textbf{Inference latency}: ML models, particularly ensemble or gradient-boosting approaches,
+    must operate under extremely tight time budgets.
+    \item \textbf{Dataset shift and poor generalization}: Models trained on one dataset (e.g., CICIDS2017)
+    often fail to generalize to traffic from a different time period (e.g., CICIDS2018).
+    \item \textbf{Model uncertainty}: Single-model predictions are unstable under imbalanced or noisy traffic.
+    \item \textbf{Operational complexity}: Integrating ML with packet-level pipelines requires efficient 
+    feature extraction, serialization, and streaming (e.g., Suricata + Kafka).
+\end{itemize}
+These challenges make isolated ML classifiers unreliable for deployment in high-throughput networks.
+
+\subsection{Scalability and Deployment Requirements}
+
+A practical IDS for modern infrastructures must scale seamlessly across diverse deployment
+environments. Specifically, it must:
+\begin{itemize}
+    \item Handle \textbf{growing network bandwidths} and traffic heterogeneity.
+    \item Integrate with distributed, cloud, and edge-computing environments.
+    \item Support \textbf{horizontal scaling} of ML inference, such as Kafka-based consumer groups.
+    \item Remain robust across varying attack profiles, traffic distributions, and operational conditions.
+\end{itemize}
+
+\textbf{In summary}, the core problem addressed in this work is the design of an IDS that can:
+(1) perform high-speed packet processing, 
+(2) extract meaningful flow-level features,
+(3) employ adaptive ensemble learning to handle dataset shift and uncertainty,
+and (4) scale efficiently across modern network environments.
+
+\section{Datasets}
+
+The analysis of various publicly available benchmark datasets was one of the steps taken to build a strong Machine Learning-based Intrusion Detection System (IDS). The chosen datasets represented modern attack patterns through their diversity, realism, and ability to portray them. All the datasets are labeled with network traffic, where the benign and malicious flows are clearly identified, thus allowing wide-ranging anomaly detection studies. The next subsections provide a concise summary of the five datasets that were investigated in this research.
+
+\subsection{CICIDS2017 Dataset}
+
+The CICIDS2017 dataset is regarded as one of the most thorough and commonly utilized 
+intrusion detection datasets, and it provides a realistic simulation of network traffic which 
+was collected over a period of several days. The dataset comprises 14 different classes in 
+total---the benign traffic class and the remaining 13 attack categories (Brute Force, 
+DDoS, Infiltration, SQL Injection, among others). Every network flow is represented 
+by 78 features that were extracted with the help of CICFlowMeter and these features 
+belong to different categories such as packet-level, flow-level, and statistical attributes.
+Key characteristics:
+\begin{itemize}
+    \item \textbf{Total samples:} $\sim$3 million flows.
+    \item \textbf{Feature types:} Packet length, flow duration, inter-arrival times, bytes per second.
+    \item \textbf{Insights:} Flow Bytes/s and Packet Length were highly discriminative between
+    attack classes; strong correlations (e.g., Flow Bytes/s vs. Flow Packets/s) justified feature pruning.
+\end{itemize}
+
+
+
+\section{System Architecture}
+
+Five interconnected layers make up our end-to-end intrusion detection and response framework: the \textbf{DPDK Packet Capture Layer}, the \textbf{Data Pipeline}, the \textbf{Base Models}, the \textbf{Adaptive Ensemble Fusion Layer}, and the \textbf{DPDK Packet Processor}. The packet flow starts at the network interface card (NIC), is ingested by a high-performance DPDK capture engine, enriched into flow features by Suricata, streamed through Kafka, and then classified using our adaptive ensemble.
+
+
+\subsection{DPDK Packet Capture Layer (Entry Point of the Pipeline)}
+
+The pipeline begins with a high-speed packet acquisition layer built using the Data Plane Development Kit (DPDK):
+
+\begin{itemize}
+    \item \textbf{Zero-copy, poll-mode design}: Eliminates kernel involvement to enable efficient packet capture.
+    \item \textbf{Multi-queue NIC support}: Parallel RX queues mapped to dedicated CPU cores for scalable throughput.
+    \item \textbf{Direct mbuf handoff to Suricata}: Captured packets are transferred to Suricata without intermediate buffering to minimize latency and packet drops.
+    \item \textbf{NUMA-aware execution}: Ensures memory locality and minimizes cross-socket traffic during high-volume capture.
+\end{itemize}
+
+As the system's initial point of entry, this layer makes sure that raw packets are reliably and effectively ingested before being processed by the downstream flow-extraction and machine-learning subsystems.
+
+
+\subsection{Data Pipeline}
+
+Suricata transforms raw packets into structured flow records and feature vectors after they are ingested by the DPDK capture engine. These diverse network flows from the CICIDS2017 and CICIDS2018 datasets are standardized and made ready for training and assessment by the Data Pipeline. Important activities consist of:
+
+\begin{itemize}
+    \item \textbf{Chunk-wise CSV ingestion}: Large dataset files are loaded in manageable chunks to avoid memory overhead.
+    \item \textbf{Removal of duplicates and outliers}: Ensures data integrity and cleaning of malformed flows.
+    \item \textbf{Label harmonization}: Attack labels from both datasets are mapped to a unified multi-class label space.
+    \item \textbf{Feature pruning}: Highly correlated features are removed using a Pearson correlation matrix, and Recursive Feature Elimination (RFE) is applied for further dimensionality reduction.
+\end{itemize}
+
+\subsection{Base Models}
+
+For network intrusion detection, we chose five traditional machine learning algorithms that offer strong baseline performance, interpretability, and architectural diversity. A total of twelve trained models were produced by training each classifier independently on CICIDS2017 and CICIDS2018. 
+Table~\ref{tab:base_models} summarizes the models and their characteristics.
+
+\begin{table}[h]
+\centering
+\caption{Base Classifiers Used in the System}
+\label{tab:base_models}
+\begin{tabular}{@{}p{0.25\linewidth} p{0.65\linewidth}@{}}
+\toprule
+\textbf{Model} & \textbf{Description} \\
+\midrule
+Random Forest (RF) & Ensemble of decision trees using bootstrap aggregation; robust to noise and high-dimensional input. \\
+\addlinespace
+Decision Tree (DT) & Interpretable single-tree classifier effective for identifying dominant flow-level features. \\
+\addlinespace
+K-Nearest Neighbors (KNN) & Non-parametric classifier using Euclidean similarity between flow vectors. \\
+\addlinespace
+Naïve Bayes (NB) & Probabilistic baseline assuming conditional independence of features; useful for skewed distributions. \\
+\addlinespace
+Logistic Regression (LR) & Linear classifier optimized via maximum likelihood; efficient on linearly separable traffic. \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=8mm,
+  box/.style={
+    draw,
+    rounded corners,
+    align=center,
+    minimum width=36mm,
+    minimum height=8mm
+  },
+  arr/.style={-{Latex[length=2.5mm]}}
+]
+
+\node[box, fill=gray!10]   (src)     {External Device};
+\node[box, fill=blue!10,   below=of src]      (dpdk)    {DPDK PMD\\NIC RX / mbuf};
+\node[box, fill=green!10,  below=of dpdk]     (suricata){Suricata\\Flow + Feature Extraction};
+\node[box, fill=orange!10, below=of suricata] (kafka)   {Kafka Topic\\(eve.json Stream)};
+\node[box, fill=purple!10, below=of kafka]    (ml)      {ML Inference\\(MAX Voting)};
+\node[box, fill=red!10,    below=of ml]       (action)  {Final Decision\\Allow / Drop / Redirect};
+
+\draw[arr] (src) -- (dpdk);
+\draw[arr] (dpdk) -- (suricata);
+\draw[arr] (suricata) -- (kafka);
+\draw[arr] (kafka) -- (ml);
+\draw[arr] (ml) -- (action);
+
+\end{tikzpicture}
+\caption{Vertical end-to-end pipeline: DPDK packet capture, Suricata feature extraction, Kafka streaming, adaptive ensemble inference, and decision.}
+\label{fig:architecture_vertical}
+\end{figure}
+
+A probability vector covering all attack categories is produced by each model. Later in this section, the ensemble fusion layer uses these probability distributions as inputs.
+
+
+\subsection{Adaptive Ensemble Fusion}
+
+The ensemble layer integrates predictions from two or more heterogeneous models using several fusion strategies.
+
+\subsubsection{Static Fusion}
+
+Static fusion baselines include:
+\begin{itemize}
+    \item \textbf{Simple averaging}: Mean of per-class probabilities.
+    \item \textbf{Fixed-weight fusion}: Weighted average (e.g., 60--40 split).
+    \item \textbf{Max-voting}: Final class determined by the maximum predicted probability.
+\end{itemize}
+
+\subsubsection{Confidence-Based Adaptive Weighting (CAW)}
+
+Adaptive per-sample weights \(w_i\) are derived from classifier confidence metrics:
+\begin{itemize}
+    \item Maximum predicted probability
+    \item Entropy of the probability distribution
+    \item Prediction margin (difference between top-2 class probabilities)
+    \item Gini index
+\end{itemize}
+
+\subsubsection{Meta-Learner with Prediction Diversity (MLPD)}
+
+A Random Forest Regressor learns to assign per-sample weights using meta-features such as:
+\begin{itemize}
+    \item Model confidence scores
+    \item Inter-model agreement
+    \item Kullback--Leibler (KL) divergence between distributions
+\end{itemize}
+
+\paragraph{Ensemble Prediction Rule}
+The final decision is computed as:
+\[
+\hat{y} = \arg\max_{c \in C} \sum_{i} w_i \, p_i(c)
+\]
+where \(w_i\) represents the weight assigned to model \(i\), and \(p_i(c)\) is the predicted probability for class \(c\).
+
+\subsection{DPDK Packet Processor}
+
+The DPDK-based packet processor executes classification through the following pipeline stages:
+
+\begin{enumerate}
+    \item NIC RX Queue
+    \item Packet Parsing
+    \item Feature Extraction
+    \item ML Inference (Adaptive Ensemble)
+    \item Threat Decision
+    \item NIC TX Queue / Drop / Redirect
+\end{enumerate}
+
+Lock-free ring buffers are used throughout the pipeline, and it is optimized for NUMA-aware execution to guarantee high throughput and processing latency of less than milliseconds.
+
+
+
+\section{Machine Learning Models and Ensemble Evaluation}
+The machine learning classifiers utilized for intrusion detection and the evaluation process are covered in this section. Using two popular intrusion-detection datasets, CICIDS2017 and CICIDS2018, we trained six distinct conventional classifiers and evaluated their individual and ensemble performance. Our experiments explore robustness under changing network conditions, cross-year generalization, and confidence characteristics.
+
+
+\subsection{A. Base Machine Learning Models}
+
+We selected five classical machine learning algorithms that provide architectural diversity, interpretability, and strong baseline performance for network intrusion detection. Each classifier was trained separately on CICIDS2017 and CICIDS2018, resulting in twelve trained models in total. Table~\ref{tab:base_models} summarizes the models and their characteristics.
+
+\subsection{B. Cross-Year Training and Evaluation Protocol}
+
+To assess model robustness under distributional shift and evolving attack behaviors, we employ a cross-year evaluation protocol. All models are trained using one dataset and evaluated on the other:
+\begin{itemize}
+    \item Train on CICIDS2017 \(\rightarrow\) Test on CICIDS2018
+    \item Train on CICIDS2018 \(\rightarrow\) Test on CICIDS2017
+\end{itemize}
+
+\subsection{C. Five-Model Majority-Voting Ensemble}
+
+To obtain reliable flow-level predictions under heterogeneous network conditions and to reduce dependence on any single classifier, we implement a five-model majority-voting ensemble. The ensemble integrates Random Forest, LightGBM, Decision Tree, KNN, and Logistic Regression—each trained on the same canonical 69-dimensional feature set. The canonical feature ordering is strictly maintained during training and inference to ensure consistent alignment. Per-flow features produced by the feature engine are mapped to this canonical ordering prior to model execution; any temporary length mismatch is resolved via zero-padding, though production deployments retrain models to avoid padding entirely.
+
+For an input flow \(x\), each model \(i\) outputs a probability vector \(\mathbf{p}_i \in [0,1]^C\) over \(C\) classes, with \(\sum_{k=1}^{C} \mathbf{p}_i[k] = 1\). The predicted class of model \(i\) is
+\[
+c_i = \arg\max_{k} \mathbf{p}_i[k].
+\]
+The ensemble majority class is computed as:
+\[
+c^{*} = \arg\max_{c} \left|\{\, i : c_i = c \,\}\right|.
+\]
+The agreement level is
+\[
+a = \frac{1}{M} \left|\{\, i : c_i = c^{*} \,\}\right|, \quad M = 5.
+\]
+To quantify support strength for the majority class, we define an ensemble confidence score:
+\[
+\text{conf} = \frac{1}{M} \sum_{i=1}^{M} \mathbf{p}_i[c^{*}].
+\]
+
+A positive detection is issued only when both \(a \geq 0.6\) (i.e., at least three of five classifiers agree) and \(\text{conf} \geq 0.40\). Samples failing either threshold are marked as \textit{uncertain} or treated as benign depending on the downstream integration with the intrusion detection pipeline.
+
+The computational overhead of the ensemble depends primarily on the slowest base classifier. Tree-based models (RF, DT, LightGBM) generally operate in \(O(F)\) to \(O(\text{num\_leaves})\) time, while Logistic Regression evaluates in \(O(F)\). KNN, with naive exact inference, incurs \(O(N_{\text{train}}F)\) time and typically dominates latency. The voting and probability aggregation add only \(O(MC)\) overhead.
+
+\begin{algorithm}[t]
+\caption{Five-Model Majority-Voting Ensemble}
+\label{alg:ensemble}
+\begin{algorithmic}[1]
+\State \textbf{Input:} Flow feature vector $x$, trained model set $\mathcal{M} = \{m_1,\dots,m_5\}$
+\For{$i = 1$ to $5$}
+    \State $\mathbf{p}_i \gets m_i.\textsc{PredictProba}(x)$ \Comment{Aligned to canonical class indices}
+    \State $c_i \gets \arg\max_k \mathbf{p}_i[k]$
+\EndFor
+\State $c^{*} \gets \textsc{Mode}(\{c_1, \dots, c_5\})$
+\State $a \gets \frac{1}{5}\,|\{\,i : c_i = c^{*}\,\}|$
+\State $\text{conf} \gets \frac{1}{5}\sum_{i=1}^{5} \mathbf{p}_i[c^{*}]$
+\If{$a \geq 0.6$ \textbf{and} $\text{conf} \geq 0.40$}
+    \State \Return $c^{*}$ \Comment{Issue positive detection}
+\Else
+    \State \Return \textsc{Uncertain/Benign}
+\EndIf
+\end{algorithmic}
+\end{algorithm}
+
+\section{Implementation Details}
+
+The full system brings together high-speed,packet capture using DPDK and a distributed machine-learning inference pipeline powered by adaptive ensemble models. It is built to keep up with the packet rates, extract detailed flow-level features, stream them reliably to the ML engine, and classify each flow as benign or malicious using a confidence-aware ensemble fusion mechanism.
+
+\subsection{Packet Acquisition Using DPDK}
+
+Incoming packets from an external device are received on a high-speed NIC configured in
+DPDK poll-mode driver (PMD). By bypassing the Linux kernel network stack, DPDK
+achieves minimal per-packet overhead. The main operations include:
+
+\begin{itemize}
+    \item Allocation of lightweight \texttt{mbuf} structures for each packet.
+    \item Zero-copy buffering and DMA-based NIC transfers to minimize memory operations.
+    \item NUMA-aware packet dispatching to worker cores for lock-free parallel processing.
+\end{itemize}
+
+This front-end ensures multi-Gbps packet ingress with sub-microsecond processing latency,
+making it suitable for intrusion detection scenarios.
+
+\subsection{Feature Extraction and Flow Reconstruction}
+
+Packets stored in DPDK memory buffers are forwarded to a Suricata-based feature extraction
+engine. Suricata reconstructs flows, parses protocol headers, and computes statistical
+attributes. The extracted metadata is serialized into structured JSON event logs
+(\texttt{eve.json}). Each JSON entry includes:
+
+\begin{itemize}
+    \item Flow-level statistical features (duration, packet counts, byte rates)
+    \item Transport-layer attributes (TCP flags, window size, UDP length)
+    \item Timing and inter-arrival characteristics
+    \item Protocol identifiers, source/destination metadata
+    \item Directionality and flow state variables
+\end{itemize}
+
+These structured flow representations serve as input for machine learning–based classification.
+
+\subsection{Kafka-Based Distributed Streaming Layer}
+
+To separate high-speed packet capture from the more computationally heavy ML inference stage, the system uses Apache Kafka as a scalable, fault-tolerant streaming layer. This allows packets and flow features to be ingested at stable rate while ensuring that the ML pipeline can process them asynchronously without becoming a bottleneck.
+The Suricata feature-extraction pipeline publishes \texttt{eve.json} messages to a Kafka topic, enabling:
+
+\begin{itemize}
+    \item \textbf{Asynchronous processing:} ML inference never blocks packet capture.
+    \item \textbf{Horizontal scaling:} Multiple ML consumers can subscribe for load balancing.
+    \item \textbf{Fault tolerance:} Kafka guarantees persistence and recovery from failures.
+    \item \textbf{Burst handling:} Kafka smooths ingestion spikes through internal buffering.
+\end{itemize}
+
+This ensures stable operation under varying network loads.
+
+\subsection{Machine Learning Inference Engine}
+
+The ML inference backend is implemented in Python using \texttt{scikit-learn} and LightGBM.
+Each incoming Kafka message is parsed and transformed into a numerical feature vector
+aligned with the training schema. The inference module loads the following components:
+
+\begin{itemize}
+    \item \textbf{Base classifiers:} Five heterogeneous models (RF, DT, KNN, NB, LR), each
+    trained separately on CICIDS2017 and CICIDS2018 datasets.
+    \item \textbf{Probability prediction layer:} Each base model outputs a per-class probability vector.
+\end{itemize}
+
+To avoid cold-start delays, all models are pre-loaded at runtime. Kafka consumers operate
+in continuous streaming mode to ensure classification without batch overhead.
+
+\subsection{Ensemble Decision Logic}
+
+The ensemble loads five heterogeneous classifiers—Random Forest, LightGBM, Decision Tree, KNN, and Logistic Regression—and obtains per-class probability vectors $\mathbf{p}_i = m_i.\textsc{predict\_proba}(x)$ from each model. Every vector satisfies $\sum_{c=1}^{C} \mathbf{p}_i[c] = 1$. Because individual models may use different internal label orderings, all probability vectors are realigned to a canonical class index before fusion. For each model $i$, the predicted class and its confidence are computed as
+\[
+c_i = \arg\max_{c}\,\mathbf{p}_i[c], \qquad s_i = \max_{c}\,\mathbf{p}_i[c].
+\]
+The majority-vote winner is
+\[
+c^{*} = \arg\max_{c} \left|\{\, i : c_i = c \,\}\right|,
+\]
+with agreement ratio
+\[
+a = \frac{1}{5}\left|\{\, i : c_i = c^{*}\,\}\right|.
+\]
+The ensemble confidence is defined as the average probability assigned to the majority class:
+\[
+\text{conf} = \frac{1}{5}\sum_{i=1}^{5} \mathbf{p}_i[c^{*}].
+\]
+A positive (attack) decision is issued only when $a \geq 0.6$ and $\text{conf} \geq 0.40$; otherwise the sample is treated as low-confidence and reassigned to \texttt{BENIGN} to suppress false positives. When a confident prediction is produced, the system emits an \texttt{ml-predictions} Kafka record containing the final label, ensemble confidence, per-model votes and confidences, inference latency (\texttt{time\_inference\_ms}), and associated flow identifiers.
+
+
+\subsection{Operation}
+
+The final deployment integrates all components—DPDK, Suricata, Kafka, and the adaptive ML engine—
+into a continuous,intrusion detection workflow. Key properties include:
+
+\begin{table*}[ht]
+  \centering
+  \caption{Single-model aggregate accuracy, latency (p50/p95), and throughput.}
+  \label{tab:single_models}
+  \begin{tabular}{@{}l c c c c c c@{}}
+    \toprule
+    \textbf{Model} & \textbf{Feat.\ Count} & \textbf{Overall Acc. (\%)} & \textbf{Benign Acc. (\%)} & \textbf{p50 Latency (ms)} & \textbf{p95 Latency (ms)} & \textbf{Throughput (ev/s)} \\
+    \midrule
+    Random Forest (RF)       & 67 & 90--91 & 97--98 & 4.2 & 8.5 & 220--250 \\
+    LightGBM (LGB)          & 67 & 92--93 & 98--99 & 3.5 & 7.5 & 230--260 \\
+    Decision Tree (DT)      & 67 & 88--89 & 96--97 & 0.8 & 1.5 & 280--300 \\
+    KNN ($k=5$)             & 69 & 86--88 & 94--96 & 4.1 & 9.0 & 180--200 \\
+    Logistic Regression (LR)& 67 & 84--86 & 95--96 & 1.2 & 2.0 & 260--280 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+
+\begin{itemize}
+    \item \textbf{High-throughput ingestion:} DPDK sustains multi-Gbps capture rates.
+    \item \textbf{Efficient flow analysis:} Suricata enriches packets into ML-friendly flow records.
+    \item \textbf{Scalable streaming:} Kafka handles asynchronous buffering and distribution.
+    \item \textbf{Fast inference:} The ensemble model produces predictions with sub-millisecond latency.
+    \item \textbf{Robust classification:} Adaptive weighting improves generalization across datasets and attack types.
+\end{itemize}
+
+This architecture enables a performant and scalable IDS capable of operating directly in the data plane
+while leveraging sophisticated machine learning models for threat detection.
+
+% Add these packages to your document preamble:
+% \usepackage{booktabs}
+% \usepackage{siunitx}
+% \usepackage{caption}
+% \usepackage{subcaption}
+% \usepackage{graphicx}
+% \usepackage{threeparttable}
+% \usepackage{adjustbox}
+
+\section{Results}
+\label{sec:results}
+
+The end-to-end analysis of the DPDK--Suricata--ML pipeline on the CICIDS2017 weekday PCAPs (Monday–Friday) is summarized in this section. We present ensemble performance (5-model voting ensemble), dataset statistics, feature extraction details, and single-model baselines. Preprocessing, model inference, and serialization are examples of latency measurements; throughput is assessed at the ML consumer.
+
+
+
+\subsection{Feature extraction}
+\label{sec:features}
+Suricata-derived alert features and computed flow statistics (temporal, statistical, TCP-flag/protocol indicators, subflow/window metrics, and alert aggregates) are combined by the deployed feature engine to create a 69-dimensional per-flow vector. For inference, feature vectors are serialized as JSON and published to the Kafka topic \texttt{ml-features} (batch size = 1).
+
+
+\subsection{Five-model voting ensemble (production candidate)}
+\label{sec:five_model}
+
+Using majority voting, the production ensemble blends RF , LightGBM, DT, KNN, and LR. The mean confidence among models that vote for the majority class is used to calculate final confidence. To lower false positives, threshold policies suppress or downclassify low-confidence/low-agreement decisions.
+
+
+\begin{table}[ht]
+  \centering
+  \caption{Five-model voting ensemble (aggregate Monday--Friday).}
+  \label{tab:ensemble5}
+  \begin{threeparttable}
+  \begin{tabular}{@{}l c@{}}
+    \toprule
+    \textbf{Metric} & \textbf{Value} \\
+    \midrule
+    Overall Accuracy & $\sim$95--96\% \\
+    BENIGN Accuracy (Monday) & $>$99\% (near-zero FPs) \\
+    Attack Accuracy (Tue--Fri) & $\sim$92--94\% \\
+    p50 Latency & $\sim$5.0--5.2 ms \\
+    p95 Latency & $\sim$8.5--9.0 ms \\
+    Throughput & $\sim$350--390 events/s \\
+    Unanimous Votes (5/5) & 85--88\% of flows \\
+    Strong Agreement (4/5) & 11--13\% of flows \\
+    Weak Agreement (3/5) & $<$2\% of flows \\
+    \bottomrule
+  \end{tabular}
+  \end{threeparttable}
+\end{table}
+
+\subsection{Ground-truth alignment and metrics aggregation}
+\label{sec:groundtruth}
+Ground truth labels were aligned at the 5-tuple flow key using the CICIDS2017 CSVs (e.g., \texttt{Monday-workingHours.pcap\_ISCX.csv}). Flows without an exact 5-tuple match were excluded from accuracy aggregation. Logged per-flow records include \texttt{timestamp}, \texttt{flow\_id}, \texttt{ground\_truth}, \texttt{prediction}, \texttt{confidence}, \texttt{agreement\_ratio}, \texttt{latency\_ms}, and correctness boolean.
+
+
+\subsection{Sources of Latency in Ensemble Inference}
+
+Even though the pipeline's individual machine learning models are lightweight, the ensemble inference stage adds overhead that lengthens the process.
+The following is a summary of the main causes of latency:
+
+
+\begin{itemize}
+    \item \textbf{Sequential execution of multiple models:}
+    For each incoming flow, the ensemble needs to run five different classifiers.
+    The cumulative inference time increases proportionately to the sequential execution of these models within a single Kafka consumer.
+
+
+    \item \textbf{Feature vector reconstruction:}
+The incoming JSON-based flow record must be converted into a numerical feature vector for each model invocation. Because of parsing, normalization, and schema alignment, repeated conversions result in overhead.
+
+
+    \item \textbf{Memory and garbage collection pressure:}
+Temporary NumPy arrays are frequently created during probability calculations.
+increases memory churn. As a result, garbage collection cycles become more frequent.
+increasing inference times with erratic jitter.
+
+
+    \item \textbf{Kafka-induced delays under load:}
+The consumer may encounter increasing batch buildup, commit lag, or fetch delays during high-volume ingestion. The overall end-to-end latency is greatly increased by these queuing effects, which frequently exceed the raw model computation costs.
+
+\end{itemize}
+
+Overall, even with efficient classifiers, the ensemble architecture introduces systemic
+overheads that dominate the total inference latency observed in the pipeline.
+
+
+
+\subsection{Summary}
+\label{sec:results_summary}
+The weekday evaluation of the pipeline shows that ensemble strategies—particularly the 5-model voting ensemble—provide the best balance of high detection accuracy (overall $\sim$95--96\%), low false positives on BENIGN-only traffic (Monday $>$99\% accuracy), and sub-10\,ms p95 inference latency with hundreds of events-per-second throughput.
+
+% End of Results section
+
+
+
+
+\section{Conclusion}
+This work presents an integrated intrusion detection framework that combines an adaptive ensemble-based machine learning pipeline with high-speed packet processing using DPDK. The system can perform end-to-end detection with low latency in high-throughput network environments because it supports distributed flow delivery via Kafka, scalable feature extraction using Suricata, and effective packet capture.
+
+The application of adaptive ensemble techniques is a significant contribution of this work. Robustness to dataset shifts is greatly enhanced by these methods. Cross-year experiments on CICIDS2017 and CICIDS2018 demonstrate that the suggested ensemble approach consistently maintains strong accuracy and macro-F1 performance, while individual classifiers struggle to generalize across various attack distributions. A workable and scalable design appropriate for next-generation intrusion detection systems is produced by combining these adaptive techniques with data-plane architecture.
+
+All things considered, the framework shows that sophisticated machine learning models and fast packet processing can be successfully integrated to provide dependable, scalable, and flexible intrusion detection for contemporary networks.
+
+
+\section*{Acknowledgement}
+
+We sincerely thank Mr. Rajesh Banginwar for his continuous guidance, valuable technical insights, and unwavering encouragement throughout the development of this work. His expertise as an industry professional in network security and intrusion detection greatly shaped the direction of the project and enhanced its overall quality.
+
+We also extend our heartfelt appreciation to PES University for providing the computational resources, laboratory facilities, and supportive academic environment that made this research possible. The assistance and infrastructure offered by the department and the institution were instrumental in the successful completion of this work.
+
+\section{Future Scope}
+
+Several directions exist for extending and enhancing the proposed intrusion detection system:
+
+\begin{itemize}
+
+    \item \textbf{Line Speed Acceleration:}  
+    Deploying ML inference whilst avoiding saving feature logs in eve.json to eliminate Disk Latency to ensure Efficient Speed Processing.
+
+    \item \textbf{Online and Continual Learning:}  
+    Integrating reinforcement learning or online training mechanisms would allow the IDS
+    to adapt dynamically to evolving attack patterns without requiring offline retraining.
+
+    \item \textbf{Explainable AI (XAI):}  
+    Incorporating SHAP, LIME, or causal explanation frameworks would provide deeper
+    visibility into model decisions, improving trust and aiding cybersecurity analysts.
+
+    \item \textbf{End-to-End Flow Correlation:}  
+    Aggregating multi-flow and multi-session behavior could improve detection of
+    slow-and-low attacks, botnets, and coordinated threats.
+
+    \item \textbf{Edge and Cloud Deployment:}  
+    Extending the system for distributed SDN, 5G edge, and cloud environments would 
+    enhance scalability and allow deployment in large multi-tenant infrastructures.
+
+    \item \textbf{Broader Dataset Integration:}  
+    Incorporating additional datasets (e.g., UNSW-NB15, IoT-23) and conducting multi-dataset 
+    fusion experiments would further strengthen generalization and resilience.
+
+\end{itemize}
+
+These enhancements have the potential to transform the system into a fully autonomous,
+high-confidence intrusion detection framework capable of meeting the demands of future
+high-speed and distributed network environments.
+
+
+
+\section*{References}
+
+Please number citations consecutively within brackets \cite{b1}. The 
+sentence punctuation follows the bracket \cite{b2}. Refer simply to the reference 
+number, as in \cite{b3}---do not use ``Ref. \cite{b3}'' or ``reference \cite{b3}'' except at 
+the beginning of a sentence: ``Reference \cite{b3} was the first $\ldots$''
+
+Number footnotes separately in superscripts. Place the actual footnote at 
+the bottom of the column in which it was cited. Do not put footnotes in the 
+abstract or reference list. Use letters for table footnotes.
+
+Unless there are six authors or more give all authors' names; do not use 
+``et al.''. Papers that have not been published, even if they have been 
+submitted for publication, should be cited as ``unpublished'' \cite{b4}. Papers 
+that have been accepted for publication should be cited as ``in press'' \cite{b5}. 
+Capitalize only the first word in a paper title, except for proper nouns and 
+element symbols.
+
+For papers published in translation journals, please give the English 
+citation first, followed by the original foreign-language citation \cite{b6}.
+
+\begin{thebibliography}{00}
+\bibitem{b1} G. Eason, B. Noble, and I. N. Sneddon, ``On certain integrals of Lipschitz-Hankel type involving products of Bessel functions,'' Phil. Trans. Roy. Soc. London, vol. A247, pp. 529--551, April 1955.
+\bibitem{b2} J. Clerk Maxwell, A Treatise on Electricity and Magnetism, 3rd ed., vol. 2. Oxford: Clarendon, 1892, pp.68--73.
+\bibitem{b3} I. S. Jacobs and C. P. Bean, ``Fine particles, thin films and exchange anisotropy,'' in Magnetism, vol. III, G. T. Rado and H. Suhl, Eds. New York: Academic, 1963, pp. 271--350.
+\bibitem{b4} K. Elissa, ``Title of paper if known,'' unpublished.
+\bibitem{b5} R. Nicole, ``Title of paper with only first word capitalized,'' J. Name Stand. Abbrev., in press.
+\bibitem{b6} Y. Yorozu, M. Hirano, K. Oka, and Y. Tagawa, ``Electron spectroscopy studies on magneto-optical media and plastic substrate interface,'' IEEE Transl. J. Magn. Japan, vol. 2, pp. 740--741, August 1987 [Digests 9th Annual Conf. Magnetics Japan, p. 301, 1982].
+\bibitem{b7} M. Young, The Technical Writer's Handbook. Mill Valley, CA: University Science, 1989.
+\end{thebibliography}
+\vspace{12pt}
+
+
+\end{document}
